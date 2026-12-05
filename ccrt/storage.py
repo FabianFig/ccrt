@@ -1,31 +1,76 @@
 """Versioned JSON bundles and atomic writes for reproducible analysis."""
 
+import errno
 import json
 import os
+import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 
 from ccrt._version import __version__
-from ccrt.merge import MatchConfig, reconcile
+from ccrt.merge import MatchConfig, Reconciliation, reconcile
 from ccrt.review import Decision, Review
 from ccrt.schema import SCHEMA_VERSION, Dataset, SourceRecord, ValidationIssue, canonical_json
 
 
-def atomic_write(path, content, *, overwrite=False):
+def _publish_directory(staged: Path, target: Path) -> None:
+    # POSIX rename can replace an empty directory. Use the native no-replace operation.
+    if os.name == "nt":
+        os.rename(staged, target)
+        return
+
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, destination = os.fsencode(staged), os.fsencode(target)
+    if sys.platform == "linux" and hasattr(libc, "renameat2"):
+        at_fdcwd, rename_noreplace = -100, 1
+        status = libc.renameat2(at_fdcwd, source, at_fdcwd, destination, rename_noreplace)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rename_excl = 4
+        status = libc.renamex_np(source, destination, rename_excl)
+    else:
+        raise OSError(errno.ENOTSUP, "platform does not support atomic exclusive directory rename", target)
+    if status != 0:
+        error = ctypes.get_errno()
+        if error in {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP}:
+            raise OSError(error, "platform or filesystem does not support exclusive directory rename", target)
+        raise OSError(error, os.strerror(error), target)
+
+
+@contextmanager
+def _staged_directory(target: Path) -> Iterator[Path]:
+    """Publish a complete directory atomically and refuse any existing target."""
+    if os.path.lexists(target):
+        raise FileExistsError(f"output exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ccrt-match-", dir=target.parent) as temporary:
+        staged = Path(temporary) / "output"
+        staged.mkdir()
+        yield staged
+        try:
+            _publish_directory(staged, target)
+        except FileExistsError as exc:
+            raise FileExistsError(f"output exists: {target}") from exc
+
+
+def atomic_write(path, content, *, overwrite=False, newline: str | None = None):
     path = Path(path)
     if path.exists() and not overwrite:
         raise FileExistsError(f"output exists: {path}")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False
+    )
+    temporary = Path(stream.name)
+    try:
+        with stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
         if overwrite:
             os.replace(temporary, path)
         else:
@@ -123,7 +168,41 @@ def load_run(path):
         raise ValueError("malformed run bundle") from exc
 
 
-def save_review(review, result, path, *, overwrite=False):
+@contextmanager
+def _review_lock(path: Path) -> Iterator[None]:
+    # Keep the same lock file across replacements and between writers.
+    lock = path.with_name(f".{path.name}.lock")
+    with lock.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK}:
+                raise ValueError(
+                    f"another writer is saving {path}. Reload the review before retrying"
+                ) from exc
+            raise
+        # Closing the descriptor releases the lock, including on exceptions.
+        yield
+
+
+def _save_review(
+    review: Review,
+    result: Reconciliation,
+    path: str | Path,
+    *,
+    overwrite: bool = False,
+    expected_revision: str | None = None,
+) -> str:
+    """Save a review and return the revision of the bytes written."""
+    path = Path(path)
     review.validate(result)
     payload = {
         "kind": "review",
@@ -132,17 +211,40 @@ def save_review(review, result, path, *, overwrite=False):
         "run_id": review.run_id,
         "decisions": [asdict(d) for d in review.decisions],
     }
-    atomic_write(path, canonical_json(payload) + "\n", overwrite=overwrite)
+    content = (canonical_json(payload) + os.linesep).encode("utf-8")
+    if overwrite or expected_revision is not None:
+        with _review_lock(path):
+            if expected_revision is not None:
+                try:
+                    current = sha256(path.read_bytes()).hexdigest()
+                except FileNotFoundError:
+                    current = None
+                if current != expected_revision:
+                    raise ValueError(f"review changed on disk at {path}. Reload the review before retrying")
+            atomic_write_bytes(path, content, overwrite=True)
+    else:
+        atomic_write_bytes(path, content)
+    return sha256(content).hexdigest()
 
 
-def load_review(path, result):
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+def save_review(review, result, path, *, overwrite=False):
+    _save_review(review, result, path, overwrite=overwrite)
+
+
+def _load_review_snapshot(path: str | Path, result: Reconciliation) -> tuple[Review, str]:
+    content = Path(path).read_bytes()
+    payload = json.loads(content.decode("utf-8"))
     _check(payload, "review")
     try:
         review = Review(payload["run_id"], tuple(Decision(**d) for d in payload["decisions"]))
     except (KeyError, TypeError) as exc:
         raise ValueError("malformed review bundle") from exc
     review.validate(result)
+    return review, sha256(content).hexdigest()
+
+
+def load_review(path, result):
+    review, _ = _load_review_snapshot(path, result)
     return review
 
 
@@ -150,16 +252,13 @@ def atomic_write_bytes(path, content, *, overwrite=False):
     path = Path(path)
     if path.exists() and not overwrite:
         raise FileExistsError(f"output exists: {path}")
-    with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
         if overwrite:
             os.replace(temporary, path)
         else:

@@ -212,8 +212,15 @@ def _draw(screen, dashboard, curses):
         f"  {counts['unresolved']} unresolved  |  {len(dashboard.group_ids)} groups",
         width - 2,
     )
-    _put(screen, 3, 1, "UCDP EVENTS", left_width - 2, curses.A_BOLD)
-    _put(screen, 3, left_width + 1, "ACLED CANDIDATES", middle_width - 2, curses.A_BOLD)
+    _put(screen, 3, 1, f"{dashboard.result.left.source.upper()} EVENTS", left_width - 2, curses.A_BOLD)
+    _put(
+        screen,
+        3,
+        left_width + 1,
+        f"{dashboard.result.right.source.upper()} CANDIDATES",
+        middle_width - 2,
+        curses.A_BOLD,
+    )
     _put(screen, 3, detail_x, "SOURCE ACCOUNTS", detail_width, curses.A_BOLD)
     for y in range(3, height - 2):
         _put(screen, y, left_width, "|", 1)
@@ -334,12 +341,16 @@ def _loop(screen, dashboard, curses):
                 dashboard.jump(value)
 
 
-def run_tui(result, review, *, reviewer, save, left_id=None):
-    """Start the optional dashboard in an interactive terminal."""
+def _require_terminal() -> None:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("review-tui needs an interactive terminal; use review-interactive for pipes")
     if _curses is None:
         raise ValueError("review-tui requires a terminal with Python curses support") from None
+
+
+def run_tui(result, review, *, reviewer, save, left_id=None):
+    """Start the optional dashboard in an interactive terminal."""
+    _require_terminal()
     dashboard = ReviewDashboard(result, review, reviewer=reviewer, save=save, left_id=left_id)
     try:
         _curses.wrapper(lambda screen: _loop(screen, dashboard, _curses))

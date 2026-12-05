@@ -35,6 +35,11 @@ with unresolved decisions. The CSV lists candidate pairs and unlinked source
 records. Two candidates can share a source record, and all eligible pairs remain
 available for review.
 
+The command publishes the directory after writing all three files and refuses
+to replace an existing destination. Publication uses an exclusive directory
+rename on Linux, macOS and Windows. The output filesystem must support this
+operation.
+
 The defaults are three days and 25 km. Change them with `--max-days` and
 `--max-km`. Use `--include-coarse-locations` only after checking source precision,
 or `--country-alias FROM=TO` for an explicit country-name mapping. These settings
@@ -92,6 +97,10 @@ up/down arrows change candidates, and Page Up/Page Down scroll details. Press `a
 `r`, or `u` to decide, `e` to edit a note, `f` to toggle decided groups, `g` to jump
 to a source ID, and `q` to quit. Omit `--from-existing` when resuming the same
 dashboard JSON.
+
+If another session saves to the same review, reopen the JSON to load the latest
+decisions before retrying your edit. CCRT uses a hidden lock file beside the
+review JSON to coordinate saves. Leave that file in place during review.
 
 ## Report and export
 

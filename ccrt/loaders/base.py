@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import re
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 
@@ -47,20 +48,49 @@ def parse_date(value) -> date | None:
     raise ValueError("expected an ISO date (YYYY-MM-DD) or ISO timestamp")
 
 
-def read_csv_rows(path, required):
+def _validate_csv_lines(lines: Iterable[str]) -> Iterator[str]:
+    # The default CSV dialect allows doubled quotes inside quoted fields.
+    # Even in strict mode, csv.reader accepts bare quotes in unquoted fields.
+    state = "start"
+    for line_number, line in enumerate(lines, 1):
+        for match in re.finditer(r'[^",\r\n]+|[",\r\n]', line):
+            token = match.group()
+            if state == "quoted":
+                if token == '"':
+                    state = "closed"
+            elif token == '"':
+                if state == "unquoted":
+                    raise ValueError(f"invalid CSV at line {line_number}: unexpected quote in unquoted field")
+                state = "quoted"
+            elif token in (",", "\r", "\n"):
+                state = "start"
+            elif state == "closed":
+                # Report the first structural error via the strict reader.
+                break
+            else:
+                state = "unquoted"
+        yield line
+
+
+def read_csv_rows(path: str | Path, required: Iterable[str]) -> tuple[list[tuple[int, dict[str, str]]], str]:
     payload = Path(path).read_bytes()
-    reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""))
-    fields = reader.fieldnames or []
-    if len(fields) != len(set(fields)):
-        raise ValueError("duplicate CSV column names")
-    missing = set(required) - set(fields)
-    if missing:
-        raise ValueError(f"missing columns: {', '.join(sorted(missing))}")
+    lines = io.StringIO(payload.decode("utf-8-sig"), newline="")
+    reader = csv.DictReader(_validate_csv_lines(lines), strict=True)
     rows = []
-    for row in reader:
-        if None in row or any(v is None for v in row.values()):
-            raise ValueError(f"row {reader.line_num}: CSV field count does not match header")
-        rows.append((reader.line_num, row))
+    try:
+        fields = reader.fieldnames or []
+        if len(fields) != len(set(fields)):
+            raise ValueError("duplicate CSV column names")
+        missing = set(required) - set(fields)
+        if missing:
+            raise ValueError(f"missing columns: {', '.join(sorted(missing))}")
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"row {reader.line_num}: CSV field count does not match header")
+            rows.append((reader.line_num, row))
+    except csv.Error as exc:
+        # DictReader updates its line number only after reading a complete record.
+        raise ValueError(f"invalid CSV at line {reader.reader.line_num}: {exc}") from exc
     return rows, hashlib.sha256(payload).hexdigest()
 
 

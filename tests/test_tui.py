@@ -1,5 +1,6 @@
-from conftest import EXAMPLES
+from conftest import EXAMPLES, dataset, record
 
+from ccrt import tui
 from ccrt.loaders import load_acled_csv, load_ucdp_csv
 from ccrt.merge import reconcile
 from ccrt.review import Review
@@ -31,3 +32,38 @@ def test_dashboard_navigation_decision_and_detail():
     assert dashboard.candidate.left.source_id == "U1"
     dashboard.toggle_filter()
     assert dashboard.show_all
+
+
+def test_dashboard_uses_dataset_source_names_in_headers() -> None:
+    class Screen:
+        def __init__(self) -> None:
+            self.headers: dict[int, str] = {}
+
+        def erase(self) -> None:
+            pass
+
+        def getmaxyx(self) -> tuple[int, int]:
+            return 25, 120
+
+        def addnstr(self, y: int, x: int, label: str, width: int, attr: int) -> None:
+            if y == 3 and label != "|":
+                self.headers[x] = label[:width]
+
+        def refresh(self) -> None:
+            pass
+
+    class Curses:
+        A_BOLD = 1
+        A_REVERSE = 2
+
+        def has_colors(self) -> bool:
+            return False
+
+    left = dataset("Archive A", [record("Archive A")])
+    right = dataset("Archive B", [record("Archive B")])
+    result = reconcile(left, right)
+    saved: list[Review] = []
+    dashboard = ReviewDashboard(result, Review.create(result), reviewer="A", save=saved.append)
+    screen = Screen()
+    tui._draw(screen, dashboard, Curses())
+    assert list(screen.headers.values()) == ["ARCHIVE A EVENTS", "ARCHIVE B CANDIDATES", "SOURCE ACCOUNTS"]

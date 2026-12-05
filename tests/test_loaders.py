@@ -1,12 +1,14 @@
 import csv
 from datetime import date
 from io import StringIO
+from pathlib import Path
 
 import pytest
 
-from ccrt import ValidationError, load_csv, load_ucdp_csv
+from ccrt import SourceRecord, ValidationError, load_csv, load_ucdp_csv
 from ccrt.loaders.acled import map_record as acled_record
 from ccrt.loaders.ucdp import from_api_records, map_record
+from ccrt.schema import canonical_json
 
 
 def ucdp_row(**changes):
@@ -172,3 +174,60 @@ def test_generic_range_still_rejects_reversed_bounds(tmp_path):
     path.write_text("source_id,date,latitude,longitude,fatalities_min,fatalities_max\nx,2020-01-01,0,0,5,2\n")
     with pytest.raises(ValidationError, match="fatalities_min cannot exceed fatalities_max"):
         load_csv(path, "custom")
+
+
+@pytest.mark.parametrize("errors", ["raise", "collect"])
+@pytest.mark.parametrize(
+    ("rows", "line", "detail"),
+    [
+        ('x,2020-01-01,0,0,"open\ny,2020-01-02,0,0,valid\n', 3, "unexpected end of data"),
+        ('x,2020-01-01,0,0,"open', 2, "unexpected end of data"),
+        ('x,2020-01-01,0,0,bare"quote\n', 2, "unexpected quote in unquoted field"),
+        ('x,2020-01-01,0,0,"un"escaped"\n', 2, "expected after"),
+    ],
+)
+def test_malformed_source_csv(tmp_path: Path, errors: str, rows: str, line: int, detail: str) -> None:
+    path = tmp_path / "source.csv"
+    path.write_bytes(("source_id,date,latitude,longitude,note\n" + rows).encode("utf-8"))
+    with pytest.raises(ValueError, match=rf"invalid CSV at line {line}: .*{detail}"):
+        load_csv(path, "custom", errors=errors)
+
+
+@pytest.mark.parametrize(
+    ("bom", "fingerprint"),
+    [
+        ("", "e6776738bd3761f144fff49a1591a77d04cb5a0e942f59dcdea56c712eec011b"),
+        ("\ufeff", "e5f1269b7115d3b5bf4557df5794a0541e33865ff5264bd58ded4694248493a8"),
+    ],
+)
+def test_multiline_source_csv_preserves_records_and_fingerprint(
+    tmp_path: Path, bom: str, fingerprint: str
+) -> None:
+    path = tmp_path / "source.csv"
+    content = 'source_id,date,latitude,longitude,note\r\nx,2020-01-01,0,0,"Café ""quote""\r\nnext"\r\n'
+    path.write_bytes((bom + content).encode("utf-8"))
+
+    dataset = load_csv(path, "custom")
+    day = date(2020, 1, 1)
+    assert dataset.records == (
+        SourceRecord(
+            "custom",
+            "x",
+            "user-supplied",
+            day,
+            day,
+            0.0,
+            0.0,
+            raw_json=canonical_json(
+                {
+                    "source_id": "x",
+                    "date": "2020-01-01",
+                    "latitude": "0",
+                    "longitude": "0",
+                    "note": 'Café "quote"\r\nnext',
+                }
+            ),
+        ),
+    )
+    # Captured for each byte representation with the v0.1.0 loader.
+    assert dataset.fingerprint == fingerprint

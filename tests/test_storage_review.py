@@ -1,12 +1,102 @@
 import csv
 import json
 from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+from typing import IO
 
 import pytest
 
-from ccrt import MatchConfig, Review, reconcile
-from ccrt.export import read_parquet, read_review_csv, write_csv, write_parquet
+from ccrt import Dataset, MatchConfig, Review, SourceRecord, reconcile, storage
+from ccrt.export import read_parquet, read_review_csv, write_csv, write_parquet, write_records_csv
+from ccrt.review import Decision
 from ccrt.storage import load_dataset, load_review, load_run, save_dataset, save_review, save_run
+
+
+def test_csv_exports_preserve_v010_posix_bytes_under_crlf_translation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_temporary = storage.tempfile.NamedTemporaryFile
+
+    def simulate_windows_newline(*, newline: str | None = None, **kwargs: object) -> IO[str]:
+        return create_temporary(newline="\r\n" if newline is None else newline, **kwargs)
+
+    monkeypatch.setattr(storage.tempfile, "NamedTemporaryFile", simulate_windows_newline)
+    left = Dataset("left", "test", (SourceRecord("left", "1", "test", None, None),), "synthetic")
+    right = Dataset("right", "test", (), "synthetic")
+    records = tmp_path / "records.csv"
+    candidates = tmp_path / "candidates.csv"
+    write_records_csv(left, records)
+    write_csv(reconcile(left, right), candidates)
+
+    # Full-file byte digests from the v0.1.0 exports on POSIX.
+    for path, expected in (
+        (records, "98affecf8b1e4b390ab6c7337bb4791a9a66ae8cfe1e896772d69cdc5652050c"),
+        (candidates, "1fe0182eda801c196be001285432666a2dd7258031729fbf5b364a3ca1353d4d"),
+    ):
+        content = path.read_bytes()
+        assert content.count(b"\r\n") == 2
+        assert b"\r\r\n" not in content
+        assert sha256(content).hexdigest() == expected
+
+
+def test_review_revision_check_and_replace_share_the_writer_lock(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = reconcile(*source_pair)
+    path = tmp_path / "review.json"
+    initial = Review.create(result)
+    candidate = result.candidates[0].candidate_id
+    save_review(initial, result, path)
+    first, first_revision = storage._load_review_snapshot(path, result)
+    second, second_revision = storage._load_review_snapshot(path, result)
+    accepted = first.decide(candidate, "accepted", reviewer="First")
+    rejected = second.decide(candidate, "rejected", reviewer="Second")
+    write = storage.atomic_write_bytes
+
+    def competing_write(target: Path, content: bytes, *, overwrite: bool = False) -> None:
+        # The first writer has checked its revision and has yet to replace the file.
+        assert load_review(target, result) == initial
+        with pytest.raises(ValueError, match="another writer.*Reload"):
+            save_review(rejected, result, target, overwrite=True)
+        write(target, content, overwrite=overwrite)
+
+    monkeypatch.setattr(storage, "atomic_write_bytes", competing_write)
+    storage._save_review(accepted, result, path, expected_revision=first_revision)
+    with pytest.raises(ValueError, match="changed on disk.*Reload"):
+        storage._save_review(rejected, result, path, expected_revision=second_revision)
+    assert load_review(path, result) == accepted
+
+
+def test_schema_v1_review_with_crlf_loads_and_saves(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path
+) -> None:
+    result = reconcile(*source_pair)
+    path = tmp_path / "review.json"
+    decisions = [
+        {
+            "candidate_id": candidate.candidate_id,
+            "status": status,
+            "reviewer": "A",
+            "note": "Café",
+            "reviewed_at": "2026-01-01T00:00:00+00:00",
+        }
+        for candidate, status in zip(result.candidates, ("accepted", "rejected", "unresolved"), strict=True)
+    ]
+    legacy = {
+        "kind": "review",
+        "schema_version": 1,
+        "ccrt_version": "0.1.0",
+        "run_id": result.run_id,
+        "decisions": decisions,
+    }
+    original = (json.dumps(legacy, indent=2) + "\n").replace("\n", "\r\n").encode()
+    path.write_bytes(original)
+    review, revision = storage._load_review_snapshot(path, result)
+    assert revision == sha256(original).hexdigest()
+    assert review.decisions == tuple(Decision(**decision) for decision in decisions)
+    storage._save_review(review, result, path, expected_revision=revision)
+    assert json.loads(path.read_bytes()) == legacy
 
 
 def test_json_roundtrip_and_tamper_detection(source_pair, tmp_path):

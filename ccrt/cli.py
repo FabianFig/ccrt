@@ -1,7 +1,7 @@
 """Small CLI using the same library APIs as notebooks."""
 
 import argparse
-import sys
+import csv
 from pathlib import Path
 
 from ccrt._version import __version__
@@ -15,6 +15,9 @@ from ccrt.report import format_review_report, summarize_review
 from ccrt.review import Review
 from ccrt.schema import canonical_json
 from ccrt.storage import (
+    _load_review_snapshot,
+    _save_review,
+    _staged_directory,
     atomic_write,
     load_dataset,
     load_review,
@@ -127,11 +130,13 @@ def main(argv=None):
                 load_dataset(args.right),
                 config=MatchConfig(args.max_days, args.max_km, args.include_coarse_locations, aliases),
             )
-            directory = Path(args.output_dir)
-            directory.mkdir(parents=True, exist_ok=False)
-            save_run(result, directory / "run.json")
-            save_review(Review.create(result), result, directory / "review.json")
-            write_csv(result, directory / "candidates.csv")
+            with _staged_directory(Path(args.output_dir)) as directory:
+                try:
+                    save_run(result, directory / "run.json")
+                    save_review(Review.create(result), result, directory / "review.json")
+                    write_csv(result, directory / "candidates.csv")
+                except TypeError as exc:
+                    raise ValueError(f"could not serialize match output: {exc}") from exc
             print(f"{len(result.candidates)} candidate links; {len(result.unlinked)} unlinked records")
         elif args.command == "review":
             result = load_run(args.run)
@@ -147,28 +152,46 @@ def main(argv=None):
             save_review(review, result, args.output)
             print(f"Saved {len(review.decisions)} review decisions")
         elif args.command in {"review-interactive", "review-tui"}:
-            if args.command == "review-tui" and (not sys.stdin.isatty() or not sys.stdout.isatty()):
-                raise ValueError("review-tui needs an interactive terminal")
+            if args.command == "review-tui":
+                from ccrt.tui import _require_terminal, run_tui
+
+                _require_terminal()
             result = load_run(args.run)
+            if not args.reviewer.strip():
+                raise ValueError("--reviewer needs a nonempty name")
+            if args.left_id is not None and not any(
+                candidate.left.source_id == args.left_id for candidate in result.candidates
+            ):
+                raise ValueError(f"no candidate group for left source ID {args.left_id}")
+
             output = Path(args.output)
+            revision = None
             if output.exists():
                 if args.from_existing:
                     raise ValueError("output already exists; omit --from-existing to resume it")
-                current = load_review(output, result)
+                current, revision = _load_review_snapshot(output, result)
             else:
                 current = (
                     load_review(args.from_existing, result) if args.from_existing else Review.create(result)
                 )
-                save_review(current, result, output)
 
-            def save(updated):
-                save_review(updated, result, output, overwrite=True)
+            def save(updated: Review) -> None:
+                nonlocal revision
+                try:
+                    revision = _save_review(updated, result, output, expected_revision=revision)
+                except FileExistsError as exc:
+                    raise ValueError(
+                        f"review created at {output}. Reload the review before retrying"
+                    ) from exc
 
             if args.command == "review-tui":
-                from ccrt.tui import run_tui
-
                 run_tui(result, current, reviewer=args.reviewer, left_id=args.left_id, save=save)
+                # An idle session still creates its review after a successful terminal session.
+                if revision is None:
+                    save(current)
             else:
+                if revision is None:
+                    save(current)
                 review_interactive(
                     result,
                     current,
@@ -196,7 +219,7 @@ def main(argv=None):
                 writer = write_parquet if args.format == "parquet" else write_records_csv
                 writer(dataset, args.output)
             print(f"Wrote {args.output}")
-    except (OSError, ValueError, UCDPError, ImportError) as exc:
+    except (OSError, ValueError, UCDPError, ImportError, csv.Error) as exc:
         parser.exit(2, f"ccrt: {exc}\n")
     return 0
 

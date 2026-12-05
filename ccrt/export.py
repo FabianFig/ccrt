@@ -17,7 +17,7 @@ def write_records_csv(dataset, path, *, overwrite=False):
     writer = csv.DictWriter(stream, fieldnames=list(SourceRecord.__dataclass_fields__))
     writer.writeheader()
     writer.writerows(r.to_dict() for r in dataset)
-    atomic_write(path, stream.getvalue(), overwrite=overwrite)
+    atomic_write(path, stream.getvalue(), overwrite=overwrite, newline="")
 
 
 def write_parquet(dataset, path, *, overwrite=False):
@@ -120,7 +120,7 @@ def write_csv(result, path, *, review=None, overwrite=False):
                 **{f"{side}_{k}": v for k, v in item.record.to_dict().items()},
             }
         )
-    atomic_write(path, stream.getvalue(), overwrite=overwrite)
+    atomic_write(path, stream.getvalue(), overwrite=overwrite, newline="")
 
 
 def read_review_csv(path, result):

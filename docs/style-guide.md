@@ -226,8 +226,7 @@ For example:
 def normalize_country(
     country: str,
     aliases: dict[str, str],
-) -> str:
-    ...
+) -> str: ...
 ```
 
 Prefer modern supported annotation syntax:
@@ -393,15 +392,11 @@ Where a clear recovery action exists, include it.
 For example:
 
 ```python
-raise ValueError(
-    f"output exists: {path}; choose another destination"
-)
+raise ValueError(f"output exists: {path}; choose another destination")
 ```
 
 ```python
-raise ValueError(
-    f"invalid CSV at line {line_number}; check field quoting"
-)
+raise ValueError(f"invalid CSV at line {line_number}; check field quoting")
 ```
 
 Prefer concise lowercase diagnostic fragments without a final full stop, consistent with the existing repository.
@@ -429,11 +424,11 @@ Describe the purpose of an argument or the relevant behaviour rather than restat
 For example:
 
 ```python
-help="GED release or export snapshot label"
+help = "GED release or export snapshot label"
 ```
 
 ```python
-help="Maximum distance between candidate records in kilometers"
+help = "Maximum distance between candidate records in kilometers"
 ```
 
 Preserve kebab-case for multiword CLI flags.
@@ -463,8 +458,7 @@ Use the existing pytest-based testing structure.
 Prefer standalone test functions with descriptive behaviour-oriented names:
 
 ```python
-def test_candidates_preserve_overlapping_intervals() -> None:
-    ...
+def test_candidates_preserve_overlapping_intervals() -> None: ...
 ```
 
 Use plain assertions, shared fixtures, `pytest.mark.parametrize`, `tmp_path`, `pytest.raises` and `pytest.approx` where appropriate.

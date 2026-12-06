@@ -4,7 +4,7 @@ CCRT compares source accounts of conflict incidents. It imports UCDP GED and ACL
 records, proposes possible links, supports human review, and exports results while
 preserving each source's original claims.
 
-**Status:** `0.1.0` is an experimental research library.
+**Status:** `0.1.1` is an experimental research library.
 
 ## Installation
 

@@ -1,6 +1,6 @@
 # Release procedure
 
-Version `0.1.0` is an experimental research library. It promises installable
+CCRT is an experimental research library. It provides installable
 UCDP GED and ACLED event import, source-preserving dataset bundles, inspectable
 candidate generation, human review, and exports as documented in the README and
 API guide. It does not promise that candidate links are correct, that scores are
@@ -8,7 +8,7 @@ probabilities, or that source casualty claims can be combined. Building a wheel
 does not validate a matching method. Publication requires a maintainer-approved
 GitHub release and approval of the protected `pypi` environment.
 
-## Gates for an experimental public 0.1.0
+## Release gates
 
 - Complete the existing offline test, lint, notebook, build, and installed-wheel
   checks. Review actual CI results on the intended release commit.
@@ -25,13 +25,11 @@ GitHub release and approval of the protected `pypi` environment.
   [content usage terms](https://acleddata.com/contentusage), and
   [attribution policy](https://acleddata.com/attributionpolicy) govern use of its
   data. Do not bundle ACLED source records or assume the code licence covers data.
-- Verify the intended PyPI distribution name and maintainer ownership immediately
-  before upload. A 404 from a public project lookup does not reserve the name.
-  [PyPI's naming guidance](https://docs.pypi.org/project-management/choosing-a-name/)
-  explains why an unseen name may still be unavailable. Change `pyproject.toml`
-  if the name cannot be claimed; the import package can remain `ccrt`.
+- Confirm the release maintainer still has publishing access to the existing
+  [CCRT project on PyPI](https://pypi.org/project/ccrt/) immediately before upload.
 - Confirm that `ccrt/_version.py`, the changelog, release wording, and distribution
-  metadata all identify `0.1.0`. Repeat package checks on the exact release commit.
+  metadata agree on the intended version. Repeat package checks on the exact
+  release commit.
 
 The earlier live UCDP query and ACLED CSV import in `docs/validation.md` are useful
 mapping checks, not proof of linkage accuracy. Rechecking live data is appropriate
@@ -76,18 +74,18 @@ out of Git; upload the intended wheel/source archive only when publishing.
 
 1. Review release changes in a pull request against the public repository's
    protected `main` branch. Keep private source data and research drafts out of it.
-2. Confirm the `ccrt` PyPI name and publishing access. A missing public project
-   page does not establish that the name can be registered.
+2. Verify publishing access to the existing `ccrt` project on PyPI.
 3. Merge the version change only after CI passes. Inspect the wheel and source
    archive produced from the resulting `main` commit.
-4. Configure the matching PyPI Trusted Publisher for `FabianFig/ccrt`, workflow
-   `publish.yml`, and environment `pypi`. With maintainer approval, tag the tested
-   commit as `v0.1.0` and publish its GitHub release. The release workflow checks
-   the tag, the successful `main` CI run, and both distributions before awaiting
-   approval in the protected `pypi` environment and uploading to PyPI.
-5. Install the published `ccrt==0.1.0` wheel in a fresh environment outside the
-   checkout and repeat the installed-package smoke test. Confirm the public
-   project page, metadata, and artifact hashes.
+4. Confirm the matching PyPI Trusted Publisher configuration for `FabianFig/ccrt`,
+   workflow `publish.yml`, and environment `pypi`. With maintainer approval, tag
+   the tested commit with the version prefixed by `v` and publish its GitHub
+   release. The release workflow checks the tag, the successful `main` CI run,
+   and both distributions before awaiting approval in the protected `pypi`
+   environment and uploading to PyPI.
+5. Install the published wheel for that exact version in a fresh environment
+   outside the checkout and repeat the installed-package smoke test. Confirm the
+   public project page, metadata, and artefact hashes.
 
 Do not upload a package solely because a local wheel built successfully.
 Before 1.0, document breaking changes; after 1.0, use semantic versioning and a

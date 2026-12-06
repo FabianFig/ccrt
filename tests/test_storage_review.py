@@ -177,6 +177,58 @@ def test_load_run_rejects_changed_identifiers(
         load_run(path)
 
 
+@pytest.mark.parametrize("version", [True, 1.0, 2])
+def test_load_run_rejects_invalid_schema_versions(tmp_path: Path, version: object) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "run.json"
+    save_run(result, path)
+    payload = json.loads(path.read_bytes())
+    payload["schema_version"] = version
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unsupported CCRT run bundle/schema version"):
+        load_run(path)
+
+
+@pytest.mark.parametrize(("field", "value"), [("records", {}), ("issues", "")])
+def test_load_run_rejects_non_array_dataset_fields(tmp_path: Path, field: str, value: object) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "run.json"
+    save_run(result, path)
+    payload = json.loads(path.read_bytes())
+    payload["left"][field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"dataset {field} must be an array"):
+        load_run(path)
+
+
+def test_load_run_rejects_dataset_record_encoded_as_pairs(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path
+) -> None:
+    path = tmp_path / "run.json"
+    save_run(reconcile(*source_pair), path)
+    payload = json.loads(path.read_bytes())
+    records = payload["left"]["records"]
+    records[0] = list(records[0].items())
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="dataset records must be an array of objects"):
+        load_run(path)
+
+
+def test_load_review_rejects_non_array_decisions(tmp_path: Path) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "review.json"
+    save_review(Review.create(result), result, path)
+    payload = json.loads(path.read_bytes())
+    payload["decisions"] = {}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="review decisions must be an array"):
+        load_review(path, result)
+
+
 def test_review_requires_reviewer_and_known_id(source_pair):
     result = reconcile(*source_pair)
     review = Review.create(result)

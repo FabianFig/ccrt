@@ -81,8 +81,8 @@ out of Git; upload the intended wheel/source archive only when publishing.
    workflow `publish.yml`, and environment `pypi`. With maintainer approval, tag
    the tested commit with the version prefixed by `v` and publish its GitHub
    release. The release workflow checks the tag, the successful `main` CI run,
-   and both distributions before awaiting
-   approval in the protected `pypi` environment and uploading to PyPI.
+   and both distributions before awaiting approval in the protected `pypi`
+   environment and uploading to PyPI.
 5. Install the published wheel for that exact version in a fresh environment
    outside the checkout and repeat the installed-package smoke test. Confirm the
    public project page, metadata, and artefact hashes.

@@ -69,10 +69,39 @@ the edited CSV are ignored; run and candidate IDs are checked when the review is
 imported. A source record can appear in several candidate rows. Multiple accepted
 links are allowed when sources split or aggregate incidents differently.
 
-Version 0.1.0 on Windows could produce review CSVs with doubled carriage returns
-(`\r\r\n`). If the original run and review JSON are available, export a fresh
-CSV. If decisions exist only in the CSV, keep the original and repair the doubled
-carriage returns in a copy before importing.
+#### Repair a v0.1.0 Windows export
+
+Version 0.1.0 on Windows added a carriage return before every line feed,
+including inside quoted fields. Affected exports have `\r\r\n` at the end of
+the header. If you have the review JSON containing all your decisions, export a
+fresh CSV. If the decisions exist only in the CSV and the original Windows
+translation is intact, run the following in Python from the repository root.
+Adjust the input path as needed.
+
+```python
+from pathlib import Path
+
+source = Path("work/reviewed.csv")
+destination = source.with_name(f"{source.stem}-repaired.csv")
+data = source.read_bytes()
+header, newline, _ = data.partition(b"\n")
+if not newline or not header.endswith(b"\r\r") or data.count(b"\n") != data.count(b"\r\n"):
+    raise SystemExit("Expected an affected v0.1.0 Windows CSV with intact line endings")
+
+with destination.open("xb") as stream:
+    stream.write(data.replace(b"\r\n", b"\n"))
+```
+
+This reverses the Windows translation once and writes a new file. A doubled
+sequence becomes `\r\n`, and a single `\r\n` becomes the original `\n`.
+Replacing only the doubled sequences would leave some embedded line feeds altered.
+Use the repaired copy with `ccrt review --csv` and check the imported decisions.
+
+The byte checks catch ordinary exports and bare line feeds. They cannot reliably
+detect mixed line endings or a file resaved by a spreadsheet or editor that
+normalised some line endings. For those files, recover from the original export
+or review JSON. The repair only reverses newline translation. CSV quoting,
+columns and identifiers still undergo the usual import checks.
 
 ### Review in the terminal
 

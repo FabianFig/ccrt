@@ -99,6 +99,7 @@ def dataset_dict(dataset):
 def _check(payload, kind):
     if (
         not isinstance(payload, dict)
+        or type(payload.get("schema_version")) is not int
         or payload.get("schema_version") != SCHEMA_VERSION
         or payload.get("kind") != kind
     ):
@@ -111,13 +112,18 @@ def dataset_from_dict(payload):
         source, version = payload["source"], payload["version"]
         if not isinstance(source, str) or not isinstance(version, str):
             raise ValueError("dataset source and version must be strings")
+        records, issues = payload["records"], payload["issues"]
+        if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+            raise ValueError("dataset records must be an array of objects")
+        if not isinstance(issues, list):
+            raise ValueError("dataset issues must be an array")
         dataset = Dataset(
             source,
             version,
-            tuple(SourceRecord.from_dict(r) for r in payload["records"]),
+            tuple(SourceRecord.from_dict(r) for r in records),
             payload["input_sha256"],
             payload["origin"],
-            tuple(ValidationIssue(**i) for i in payload["issues"]),
+            tuple(ValidationIssue(**i) for i in issues),
             payload["metadata_json"],
         )
         if dataset.fingerprint != payload["fingerprint"]:
@@ -246,7 +252,10 @@ def _load_review_snapshot(path: str | Path, result: Reconciliation) -> tuple[Rev
     payload = json.loads(content.decode("utf-8"))
     _check(payload, "review")
     try:
-        review = Review(payload["run_id"], tuple(Decision(**d) for d in payload["decisions"]))
+        decisions = payload["decisions"]
+        if not isinstance(decisions, list):
+            raise ValueError("review decisions must be an array")
+        review = Review(payload["run_id"], tuple(Decision(**d) for d in decisions))
     except (KeyError, TypeError) as exc:
         raise ValueError("malformed review bundle") from exc
     if any(d.reviewed_at is None for d in review.decisions):

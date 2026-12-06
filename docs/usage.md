@@ -55,8 +55,10 @@ Make a copy of `work/matches/candidates.csv` as `work/reviewed.csv`. For each
 candidate row, set `status` to `accepted`, `rejected`, or `unresolved`. An accepted
 or rejected row needs a non-empty `reviewer`; `note` is optional. In the invented
 example, U1–A1 and U2–A3 correspond, while nearby U1–A2 is distinct. Leave
-`unlinked` rows unchanged and retain the other columns. CCRT fills a blank
-`reviewed_at` for decided rows.
+`unlinked` rows unchanged and retain the other columns. A blank `reviewed_at`
+remains missing on import. An existing ISO timestamp is preserved verbatim.
+Each required header must appear once, and each row must have the same number
+of cells as the header. Additional named columns are allowed and ignored.
 
 ```bash
 ccrt review work/matches/run.json work/reviewed.json --csv work/reviewed.csv

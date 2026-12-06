@@ -12,12 +12,14 @@ class Decision:
     status: str = "unresolved"
     reviewer: str = ""
     note: str = ""
-    reviewed_at: str = ""
+    reviewed_at: str | None = ""
 
-    def __post_init__(self):
-        for field in ("candidate_id", "status", "reviewer", "note", "reviewed_at"):
+    def __post_init__(self) -> None:
+        for field in ("candidate_id", "status", "reviewer", "note"):
             if not isinstance(getattr(self, field), str):
                 raise ValueError(f"{field} must be a string")
+        if self.reviewed_at is not None and not isinstance(self.reviewed_at, str):
+            raise ValueError("reviewed_at must be a string or None")
         if self.reviewed_at:
             try:
                 datetime.fromisoformat(self.reviewed_at.replace("Z", "+00:00"))

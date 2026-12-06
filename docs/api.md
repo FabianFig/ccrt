@@ -128,9 +128,16 @@ JSON bundles are the canonical interchange format and contain schema/library
 versions, provenance, validation issues, and integrity fingerprints. Run loading
 recomputes candidates and verifies their IDs. Parquet carries dataset metadata in
 the file schema and supports `read_parquet` round trips, including empty datasets.
+New exports use sparse schema metadata to preserve integer coordinates in
+floating-point columns. For older Parquet files that fail fingerprint
+verification because integer coordinates were stored as floats, re-export the
+original JSON dataset bundle.
 Plain normalised CSV is a convenience table; retain its JSON bundle for full
 provenance and validation reports. Review CSV includes the run ID; retain the run
 bundle to reconstruct original inputs and matching settings.
+When imported with `read_review_csv`, a blank `reviewed_at` becomes `None` in
+Python. Schema-version-1 review JSON represents a missing timestamp as an empty
+string.
 
 Writers refuse existing destinations unless explicitly passed `overwrite=True`.
 Parent directories must exist. Writes use temporary files and atomic publication;

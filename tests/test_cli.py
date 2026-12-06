@@ -367,3 +367,15 @@ def test_cli_handles_raw_csv_error(tmp_path, monkeypatch, capsys):
     assert error.value.code == 2
     assert capsys.readouterr().err.strip() == "ccrt: synthetic parser failure"
     assert not output.exists()
+
+
+def test_review_csv_cli_rejects_malformed_csv(source_pair: tuple[Dataset, Dataset], tmp_path: Path) -> None:
+    run_path, csv_path, output = (tmp_path / name for name in ("run.json", "review.csv", "output.json"))
+    save_run(reconcile(*source_pair), run_path)
+    csv_path.write_bytes(b'candidate_id,status,reviewer,note,reviewed_at,run_id\r\n1,accepted,A,"open')
+    response = run("review", run_path, output, "--csv", csv_path)
+    assert response.returncode == 2
+    assert "review CSV line 2" in response.stderr
+    assert "unexpected end of data" in response.stderr
+    assert "Traceback" not in response.stderr
+    assert not output.exists()

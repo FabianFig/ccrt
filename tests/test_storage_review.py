@@ -8,7 +8,7 @@ from typing import IO
 
 import pytest
 
-from ccrt import Dataset, MatchConfig, Review, SourceRecord, reconcile, storage
+from ccrt import Dataset, MatchConfig, Review, SourceRecord, reconcile, storage, summarize_review
 from ccrt.export import read_parquet, read_review_csv, write_csv, write_parquet, write_records_csv
 from ccrt.review import Decision
 from ccrt.storage import load_dataset, load_review, load_run, save_dataset, save_review, save_run
@@ -144,6 +144,91 @@ def test_run_review_roundtrip_and_stale_review(source_pair, tmp_path):
     assert all(d.status == "unresolved" for d in Review.create(result).decisions)
 
 
+def test_load_run_rejects_unreconcilable_source_record(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path
+) -> None:
+    result = reconcile(*source_pair)
+    path = tmp_path / "run.json"
+    save_run(result, path)
+    payload = json.loads(path.read_bytes())
+    left = result.left
+    source_id = result.candidates[0].left.source_id
+    records = tuple(
+        replace(record, country=None) if record.source_id == source_id else record for record in left
+    )
+    payload["left"] = storage.dataset_dict(replace(left, records=records))
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="input records cannot be reconciled"):
+        load_run(path)
+
+
+@pytest.mark.parametrize(("field", "value"), [("run_id", "wrong"), ("candidate_ids", [])])
+def test_load_run_rejects_changed_identifiers(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path, field: str, value: object
+) -> None:
+    path = tmp_path / "run.json"
+    save_run(reconcile(*source_pair), path)
+    payload = json.loads(path.read_bytes())
+    payload[field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="run fingerprint/candidates differ"):
+        load_run(path)
+
+
+@pytest.mark.parametrize("version", [True, 1.0, 2])
+def test_load_run_rejects_invalid_schema_versions(tmp_path: Path, version: object) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "run.json"
+    save_run(result, path)
+    payload = json.loads(path.read_bytes())
+    payload["schema_version"] = version
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unsupported CCRT run bundle/schema version"):
+        load_run(path)
+
+
+@pytest.mark.parametrize(("field", "value"), [("records", {}), ("issues", "")])
+def test_load_run_rejects_non_array_dataset_fields(tmp_path: Path, field: str, value: object) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "run.json"
+    save_run(result, path)
+    payload = json.loads(path.read_bytes())
+    payload["left"][field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"dataset {field} must be an array"):
+        load_run(path)
+
+
+def test_load_run_rejects_dataset_record_encoded_as_pairs(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path
+) -> None:
+    path = tmp_path / "run.json"
+    save_run(reconcile(*source_pair), path)
+    payload = json.loads(path.read_bytes())
+    records = payload["left"]["records"]
+    records[0] = list(records[0].items())
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="dataset records must be an array of objects"):
+        load_run(path)
+
+
+def test_load_review_rejects_non_array_decisions(tmp_path: Path) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "review.json"
+    save_review(Review.create(result), result, path)
+    payload = json.loads(path.read_bytes())
+    payload["decisions"] = {}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="review decisions must be an array"):
+        load_review(path, result)
+
+
 def test_review_requires_reviewer_and_known_id(source_pair):
     result = reconcile(*source_pair)
     review = Review.create(result)
@@ -240,8 +325,13 @@ def test_review_csv_preserves_timestamps_and_ignores_extra_columns(
 
     saved = tmp_path / "review.json"
     save_review(review, result, saved)
-    assert all(d.reviewed_at == (timestamp or "") for d in load_review(saved, result).decisions)
+    reloaded = load_review(saved, result)
+    assert all(d.reviewed_at == (timestamp or "") for d in reloaded.decisions)
     assert all(d["reviewed_at"] == (timestamp or "") for d in json.loads(saved.read_bytes())["decisions"])
+    assert (
+        summarize_review(result, review).review_fingerprint
+        == summarize_review(result, reloaded).review_fingerprint
+    )
 
     exported = tmp_path / "exported.csv"
     write_csv(result, exported, review=review)

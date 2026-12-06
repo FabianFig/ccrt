@@ -8,7 +8,7 @@ from typing import IO
 
 import pytest
 
-from ccrt import Dataset, MatchConfig, Review, SourceRecord, reconcile, storage, summarize_review
+from ccrt import Dataset, MatchConfig, Review, SourceRecord, __version__, reconcile, storage, summarize_review
 from ccrt.export import read_parquet, read_review_csv, write_csv, write_parquet, write_records_csv
 from ccrt.review import Decision
 from ccrt.storage import load_dataset, load_review, load_run, save_dataset, save_review, save_run
@@ -97,7 +97,7 @@ def test_schema_v1_review_with_crlf_loads_and_saves(
     assert revision == sha256(original).hexdigest()
     assert review.decisions == tuple(Decision(**decision) for decision in decisions)
     storage._save_review(review, result, path, expected_revision=revision)
-    assert json.loads(path.read_bytes()) == legacy
+    assert json.loads(path.read_bytes()) == (legacy | {"ccrt_version": __version__})
 
     decisions[0]["reviewed_at"] = None
     path.write_bytes(json.dumps(legacy).encode())

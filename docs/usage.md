@@ -69,6 +69,11 @@ the edited CSV are ignored; run and candidate IDs are checked when the review is
 imported. A source record can appear in several candidate rows. Multiple accepted
 links are allowed when sources split or aggregate incidents differently.
 
+Version 0.1.0 on Windows could produce review CSVs with doubled carriage returns
+(`\r\r\n`). If the original run and review JSON are available, export a fresh
+CSV. If decisions exist only in the CSV, keep the original and repair the doubled
+carriage returns in a copy before importing.
+
 ### Review in the terminal
 
 ```bash

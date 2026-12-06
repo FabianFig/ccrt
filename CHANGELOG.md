@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.1
+
+- Rejected malformed quoting in source and review CSVs. Review import also
+  rejects duplicate required headers and rows with the wrong number of cells.
+- Preserved missing review timestamps and the original spelling of supplied
+  timestamps. Review fingerprints agree before and after saving schema-v1 JSON.
+- Published match output directories only after writing all three files.
+- Preserved CSV line endings on Windows and integer coordinate types in new
+  Parquet exports.
+- Detected conflicting terminal review saves and asked reviewers to reload.
+- Validated terminal review options before creating a review file and labelled
+  dashboard panes with the dataset source names.
+- Rejected malformed saved runs with a validation error at the CLI.
+
+### Compatibility
+
+Schema-v1 JSON, dataset fingerprints, run IDs, candidate IDs and matching
+behaviour are preserved for valid existing artefacts. Legacy Windows review CSVs
+with doubled carriage returns may need newline repair. Older Parquet files that
+lost integer coordinate types can be regenerated from the original JSON dataset
+bundle. See the [usage guide](docs/usage.md) and [API guide](docs/api.md).
+
 ## 0.1.0
 
 - Added source-preserving UCDP GED CSV/API and ACLED event CSV adapters, validation

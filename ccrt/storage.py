@@ -209,7 +209,8 @@ def _save_review(
         "schema_version": SCHEMA_VERSION,
         "ccrt_version": __version__,
         "run_id": review.run_id,
-        "decisions": [asdict(d) for d in review.decisions],
+        # Schema version 1 stores missing timestamps as empty strings.
+        "decisions": [asdict(d) | {"reviewed_at": d.reviewed_at or ""} for d in review.decisions],
     }
     content = (canonical_json(payload) + os.linesep).encode("utf-8")
     if overwrite or expected_revision is not None:
@@ -239,6 +240,8 @@ def _load_review_snapshot(path: str | Path, result: Reconciliation) -> tuple[Rev
         review = Review(payload["run_id"], tuple(Decision(**d) for d in payload["decisions"]))
     except (KeyError, TypeError) as exc:
         raise ValueError("malformed review bundle") from exc
+    if any(d.reviewed_at is None for d in review.decisions):
+        raise ValueError("reviewed_at must be a string in a review bundle")
     review.validate(result)
     return review, sha256(content).hexdigest()
 

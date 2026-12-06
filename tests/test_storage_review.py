@@ -2,6 +2,7 @@ import csv
 import json
 from dataclasses import replace
 from hashlib import sha256
+from math import copysign
 from pathlib import Path
 from typing import IO
 
@@ -98,6 +99,11 @@ def test_schema_v1_review_with_crlf_loads_and_saves(
     storage._save_review(review, result, path, expected_revision=revision)
     assert json.loads(path.read_bytes()) == legacy
 
+    decisions[0]["reviewed_at"] = None
+    path.write_bytes(json.dumps(legacy).encode())
+    with pytest.raises(ValueError, match="reviewed_at must be a string"):
+        load_review(path, result)
+
 
 def test_json_roundtrip_and_tamper_detection(source_pair, tmp_path):
     path = tmp_path / "dataset.json"
@@ -154,7 +160,9 @@ def test_review_csv_roundtrip_and_claims(source_pair, tmp_path):
     result = reconcile(*source_pair)
     path = tmp_path / "review.csv"
     write_csv(result, path)
-    assert read_review_csv(path, result) == Review.create(result)
+    initial = read_review_csv(path, result)
+    assert [d.candidate_id for d in initial.decisions] == [c.candidate_id for c in result.candidates]
+    assert all(d.status == "unresolved" and d.reviewed_at is None for d in initial.decisions)
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream)
         rows = list(reader)
@@ -169,7 +177,75 @@ def test_review_csv_roundtrip_and_claims(source_pair, tmp_path):
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    assert any(d.status == "rejected" for d in read_review_csv(path, result).decisions)
+    rejected = next(d for d in read_review_csv(path, result).decisions if d.status == "rejected")
+    assert rejected.reviewed_at is None
+
+
+@pytest.mark.parametrize(
+    ("suffix", "diagnostic"),
+    [
+        (',"open\r\nnext', "line 3.*unexpected end of data"),
+        (',bare"quote', "line 2.*unexpected quote in unquoted field"),
+        (',"closed"suffix', "line 2.*expected after"),
+        ("", "line 2.*field count does not match header"),
+        (",surplus,cell", "line 2.*field count does not match header"),
+    ],
+)
+def test_review_csv_rejects_malformed_rows(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path, suffix: str, diagnostic: str
+) -> None:
+    result = reconcile(*source_pair)
+    path = tmp_path / "review.csv"
+    path.write_bytes(
+        (
+            "run_id,candidate_id,status,reviewer,reviewed_at,note\r\n"
+            f"{result.run_id},{result.candidates[0].candidate_id},accepted,A,{suffix}"
+        ).encode()
+    )
+    with pytest.raises(ValueError, match=diagnostic):
+        read_review_csv(path, result)
+
+
+def test_review_csv_rejects_duplicate_required_header(tmp_path: Path) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "review.csv"
+    path.write_bytes(b"candidate_id,status,reviewer,note,reviewed_at,run_id,status\r\n")
+    with pytest.raises(ValueError, match="line 1.*duplicate required.*status"):
+        read_review_csv(path, result)
+
+
+def test_review_csv_accepts_header_only_for_empty_run(tmp_path: Path) -> None:
+    result = reconcile(Dataset("left", "test", (), "synthetic"), Dataset("right", "test", (), "synthetic"))
+    path = tmp_path / "review.csv"
+    write_csv(result, path)
+    assert read_review_csv(path, result) == Review.create(result)
+
+
+@pytest.mark.parametrize("timestamp", [None, "2026-01-01T12:30:00.120Z", "2026-01-01 12:30:00+03:30"])
+def test_review_csv_preserves_timestamps_and_ignores_extra_columns(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path, timestamp: str | None
+) -> None:
+    result = reconcile(*source_pair)
+    path = tmp_path / "review.csv"
+    statuses = ("accepted", "rejected", "unresolved")
+    note = 'Café "quoted"\r\ncontinued'
+    with path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["candidate_id", "status", "reviewer", "note", "reviewed_at", "run_id", "extra"])
+        for candidate, status in zip(result.candidates, statuses, strict=True):
+            writer.writerow([candidate.candidate_id, status, "A", note, timestamp, result.run_id, "ignored"])
+    review = read_review_csv(path, result)
+    assert tuple(d.status for d in review.decisions) == statuses
+    assert all(d.reviewed_at == timestamp and d.note == note for d in review.decisions)
+
+    saved = tmp_path / "review.json"
+    save_review(review, result, saved)
+    assert all(d.reviewed_at == (timestamp or "") for d in load_review(saved, result).decisions)
+    assert all(d["reviewed_at"] == (timestamp or "") for d in json.loads(saved.read_bytes())["decisions"])
+
+    exported = tmp_path / "exported.csv"
+    write_csv(result, exported, review=review)
+    assert read_review_csv(exported, result) == review
 
 
 def test_review_csv_reports_row_and_pair_when_reviewer_missing(source_pair, tmp_path):
@@ -205,6 +281,86 @@ def test_parquet_roundtrip_empty_and_null_columns(source_pair, tmp_path):
         path = tmp_path / f"{index}.parquet"
         write_parquet(data, path)
         assert read_parquet(path) == data
+
+
+def test_parquet_preserves_coordinate_types_and_fingerprint(tmp_path: Path) -> None:
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    coordinates = [(0, -12), (0.0, -0.0), (2, 4.5), (3.0, 0)]
+    records = tuple(
+        SourceRecord("test", str(index), "test", None, None, latitude, longitude)
+        for index, (latitude, longitude) in enumerate(coordinates)
+    )
+    original = Dataset("test", "test", records, "synthetic")
+    path = tmp_path / "data.parquet"
+
+    write_parquet(original, path)
+    schema = pq.read_schema(path)
+    assert schema.field("latitude").type == schema.field("longitude").type == pa.float64()
+
+    restored = read_parquet(path)
+    assert restored.records == records
+    assert restored.fingerprint == original.fingerprint
+    for record, (latitude, longitude) in zip(restored.records, coordinates, strict=True):
+        assert type(record.latitude) is type(latitude)
+        assert type(record.longitude) is type(longitude)
+        assert copysign(1, record.latitude) == copysign(1, latitude)
+        assert copysign(1, record.longitude) == copysign(1, longitude)
+
+    table = pq.read_table(path)
+    pq.write_table(table.replace_schema_metadata({b"ccrt": schema.metadata[b"ccrt"]}), path)
+    with pytest.raises(ValueError, match="dataset fingerprint mismatch"):
+        read_parquet(path)
+
+
+def test_parquet_reads_float_dataset_without_integer_metadata(tmp_path: Path) -> None:
+    pq = pytest.importorskip("pyarrow.parquet")
+    original = Dataset(
+        "test", "test", (SourceRecord("test", "a", "test", None, None, 0.0, -0.0),), "synthetic"
+    )
+    path = tmp_path / "data.parquet"
+    write_parquet(original, path)
+
+    # All-float exports use the same metadata layout as v0.1.0.
+    assert set(pq.read_schema(path).metadata) == {b"ccrt"}
+    restored = read_parquet(path)
+    assert restored == original
+    assert restored.fingerprint == original.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("markers", "diagnostic"),
+    [
+        (b"not JSON", "integer coordinate metadata"),
+        (b"null", "integer coordinate metadata"),
+        (b"[]", "integer coordinate metadata"),
+        (b'[["a", []]]', "integer coordinate metadata"),
+        (b'[[1, ["latitude"]]]', "integer coordinate metadata"),
+        (b'[["missing", ["latitude"]]]', "unknown or duplicate record ID"),
+        (b'[["a", ["latitude"]], ["a", ["longitude"]]]', "unknown or duplicate record ID"),
+        (b'[["a", ["latitude", "latitude"]]]', "unknown or duplicate coordinate field"),
+        (b'[["a", ["elevation"]]]', "unknown or duplicate coordinate field"),
+        (b'[["a", ["longitude"]]]', "longitude.*integer"),
+        (b'[["b", ["latitude"]]]', "latitude.*integer"),
+        (b'[["b", ["longitude"]]]', "longitude.*integer"),
+        (b'[["a", ["latitude"]]]', "dataset fingerprint mismatch"),
+    ],
+)
+def test_parquet_rejects_invalid_coordinate_metadata(tmp_path: Path, markers: bytes, diagnostic: str) -> None:
+    pq = pytest.importorskip("pyarrow.parquet")
+    records = (
+        SourceRecord("test", "a", "test", None, None, 1.0, 2.5),
+        SourceRecord("test", "b", "test", None, None, -0.0, None),
+    )
+    original = Dataset("test", "test", records, "synthetic")
+    path = tmp_path / "data.parquet"
+    write_parquet(original, path)
+    table = pq.read_table(path)
+    metadata = table.schema.metadata | {b"ccrt.integer_coordinates": markers}
+    pq.write_table(table.replace_schema_metadata(metadata), path)
+
+    with pytest.raises(ValueError, match=diagnostic):
+        read_parquet(path)
 
 
 def test_pandas_nullable_types(source_pair):

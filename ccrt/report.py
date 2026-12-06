@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 
 from ccrt._version import __version__
-from ccrt.review import Review
+from ccrt.review import Review, _decision_dict
 from ccrt.schema import digest
 
 
@@ -100,7 +100,9 @@ def summarize_review(result, review=None):
         review_fingerprint=digest(
             {
                 "run_id": review.run_id,
-                "decisions": sorted((asdict(d) for d in review.decisions), key=lambda d: d["candidate_id"]),
+                "decisions": sorted(
+                    (_decision_dict(d) for d in review.decisions), key=lambda d: d["candidate_id"]
+                ),
             }
         ),
         candidate_count=len(result.candidates),

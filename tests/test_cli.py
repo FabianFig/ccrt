@@ -1,4 +1,5 @@
 import csv
+import json
 import subprocess
 import sys
 from collections.abc import Callable
@@ -311,8 +312,6 @@ def test_tui_creates_review_after_successful_start(
 
 
 def test_review_report_cli(source_pair, tmp_path):
-    import json
-
     result = reconcile(*source_pair)
     run_path, review_path, report_path = (
         tmp_path / name for name in ("run.json", "review.json", "report.json")
@@ -379,3 +378,28 @@ def test_review_csv_cli_rejects_malformed_csv(source_pair: tuple[Dataset, Datase
     assert "unexpected end of data" in response.stderr
     assert "Traceback" not in response.stderr
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("country_aliases", None, "country_aliases must be an object"),
+        ("country_aliases", [], "country_aliases must be an object"),
+        ("max_km", 10**400, "malformed run bundle"),
+        ("source", None, "dataset source and version must be strings"),
+    ],
+)
+def test_report_rejects_invalid_saved_run(
+    source_pair: tuple[Dataset, Dataset], tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    path = tmp_path / "run.json"
+    save_run(reconcile(*source_pair), path)
+    payload = json.loads(path.read_bytes())
+    payload["left" if field == "source" else "config"][field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    response = run("report", path, "--output", tmp_path / "report.json")
+    assert response.returncode == 2
+    assert message in response.stderr
+    assert "Traceback" not in response.stderr
+    assert not (tmp_path / "report.json").exists()

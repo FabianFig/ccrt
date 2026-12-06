@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ccrt._version import __version__
 from ccrt.merge import MatchConfig, Reconciliation, reconcile
-from ccrt.review import Decision, Review
+from ccrt.review import Decision, Review, _decision_dict
 from ccrt.schema import SCHEMA_VERSION, Dataset, SourceRecord, ValidationIssue, canonical_json
 
 
@@ -108,9 +108,12 @@ def _check(payload, kind):
 def dataset_from_dict(payload):
     _check(payload, "dataset")
     try:
+        source, version = payload["source"], payload["version"]
+        if not isinstance(source, str) or not isinstance(version, str):
+            raise ValueError("dataset source and version must be strings")
         dataset = Dataset(
-            payload["source"],
-            payload["version"],
+            source,
+            version,
             tuple(SourceRecord.from_dict(r) for r in payload["records"]),
             payload["input_sha256"],
             payload["origin"],
@@ -153,18 +156,25 @@ def load_run(path):
     try:
         if payload["algorithm"] != "interval-haversine-v1":
             raise ValueError("unsupported matching algorithm")
-        result = reconcile(
-            dataset_from_dict(payload["left"]),
-            dataset_from_dict(payload["right"]),
-            config=MatchConfig(**payload["config"]),
-        )
+        settings = payload["config"]
+        if not isinstance(settings, dict):
+            raise ValueError("malformed run bundle: config must be an object")
+        if not isinstance(settings.get("country_aliases", {}), dict):
+            raise ValueError("malformed run bundle: country_aliases must be an object")
+        left = dataset_from_dict(payload["left"])
+        right = dataset_from_dict(payload["right"])
+        config = MatchConfig(**settings)
+        try:
+            result = reconcile(left, right, config=config)
+        except AttributeError as exc:
+            raise ValueError("malformed run bundle: input records cannot be reconciled") from exc
         if (
             result.run_id != payload["run_id"]
             or [c.candidate_id for c in result.candidates] != payload["candidate_ids"]
         ):
             raise ValueError("run fingerprint/candidates differ; regenerate the run")
         return result
-    except (KeyError, TypeError) as exc:
+    except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError("malformed run bundle") from exc
 
 
@@ -209,8 +219,7 @@ def _save_review(
         "schema_version": SCHEMA_VERSION,
         "ccrt_version": __version__,
         "run_id": review.run_id,
-        # Schema version 1 stores missing timestamps as empty strings.
-        "decisions": [asdict(d) | {"reviewed_at": d.reviewed_at or ""} for d in review.decisions],
+        "decisions": [_decision_dict(d) for d in review.decisions],
     }
     content = (canonical_json(payload) + os.linesep).encode("utf-8")
     if overwrite or expected_revision is not None:

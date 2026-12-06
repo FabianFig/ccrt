@@ -1,6 +1,6 @@
 """Explicit review decisions bound to a reproducible candidate run."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 
 from ccrt.merge import Reconciliation
@@ -29,6 +29,11 @@ class Decision:
             raise ValueError("status must be accepted, rejected, or unresolved")
         if self.status != "unresolved" and not self.reviewer.strip():
             raise ValueError("accepted/rejected decisions need a reviewer")
+
+
+def _decision_dict(decision: Decision) -> dict[str, str]:
+    # Schema version 1 represents a missing timestamp as an empty string.
+    return asdict(decision) | {"reviewed_at": decision.reviewed_at or ""}
 
 
 @dataclass(frozen=True)
